@@ -1,0 +1,88 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyramid-paymos"
+version = "1.0.0"
+description = "Fail-closed Paymos webhook verification tween, Configurator directives, HMAC-SHA256 API signer, and RFC 9457 ProblemDetails helpers for Pyramid 2.x"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+  { name = "Alex Volkov", email = "alex@paymos.io" },
+  { name = "Paymos Labs", email = "support@paymos.io" },
+]
+maintainers = [
+  { name = "Paymos Labs", email = "support@paymos.io" },
+]
+keywords = [
+  "pyramid",
+  "pylons",
+  "wsgi",
+  "tween",
+  "paymos",
+  "payments",
+  "crypto",
+  "stablecoins",
+  "usdt",
+  "usdc",
+  "xaut",
+  "webhooks",
+  "hmac",
+  "fintech",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Framework :: Pyramid",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Financial and Insurance Industry",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Internet :: WWW/HTTP :: WSGI",
+  "Topic :: Office/Business :: Financial",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
+dependencies = [
+  "pyramid>=2.0,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "pyflakes>=3.2.0",
+  "build>=1.2.1",
+  "twine>=6.1.0",
+]
+
+[project.urls]
+Homepage = "https://paymos.io/docs/webhooks/verify"
+Documentation = "https://paymos.io/docs/webhooks/verify"
+Repository = "https://github.com/Paymos-labs/pyramid-paymos"
+Issues = "https://github.com/Paymos-labs/pyramid-paymos/issues"
+Changelog = "https://github.com/Paymos-labs/pyramid-paymos/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pyramid_paymos"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/pyramid_paymos",
+  "/tests",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/LICENSE",
+  "/SECURITY.md",
+  "/pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
