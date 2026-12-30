@@ -1033,3 +1033,122 @@ def test_r2_low01_same_tween_over_under_rejected_and_registry_fallback() -> None
     assert seen_tenant["tenant_id"] == "acme"
     assert json.loads(resp.body) == {"ok": True, "id": "evt_r2_low01"}
 
+
+def test_r10_a5_07_non_boolean_missing_and_ambiguous_is_test_rejected_before_replay() -> None:
+    """R10-A5-07: Pyramid tween rejects missing/None/1/0/string/dual-env data.is_test with 403 before replay."""
+    from pyramid_paymos.webhook import (
+        WebhookEnvironmentMismatchError,
+        classify_webhook_secret_environment,
+        validate_webhook_secret_environment_parity,
+        verify_webhook_signature_with_matched_secrets,
+    )
+
+    assert classify_webhook_secret_environment("whsec_live_x") is False
+    assert classify_webhook_secret_environment("whsec_test_x") is True
+    assert classify_webhook_secret_environment("whsec_generic_x") is None
+
+    for bad_data in (
+        {},
+        {"is_test": None},
+        {"is_test": 1},
+        {"is_test": 0},
+        {"is_test": "true"},
+        {"is_test": "false"},
+        {"is_test": []},
+    ):
+        with pytest.raises(WebhookEnvironmentMismatchError):
+            validate_webhook_secret_environment_parity(bad_data, "whsec_live_pyr_check")
+        with pytest.raises(WebhookEnvironmentMismatchError):
+            validate_webhook_secret_environment_parity(bad_data, "whsec_test_pyr_check")
+
+    live_secret = "whsec_live_r10_pyr_1"
+    test_secret = "whsec_test_r10_pyr_2"
+    lease_calls = 0
+
+    class _SpyReplayStore:
+        def try_acquire_lease(self, event_id: str, ttl_seconds: float | None = None) -> str | None:
+            nonlocal lease_calls
+            lease_calls += 1
+            return "tok"
+
+        def release(self, event_id: str, owner_token: str | None = None) -> None:
+            return None
+
+        def has_seen(self, event_id: str) -> bool:
+            return False
+
+    app = _make_basic_app(
+        secret=live_secret,
+        extra_settings={
+            "paymos.webhook_previous_secret": test_secret,
+            "paymos.webhook_replay_store": _SpyReplayStore(),
+        },
+    )
+
+    bad_datas: list[dict[str, Any]] = [
+        {"invoice_id": "inv_missing"},
+        {"invoice_id": "inv_none", "is_test": None},
+        {"invoice_id": "inv_1", "is_test": 1},
+        {"invoice_id": "inv_0", "is_test": 0},
+        {"invoice_id": "inv_str_t", "is_test": "true"},
+        {"invoice_id": "inv_str_f", "is_test": "false"},
+    ]
+    for idx, data in enumerate(bad_datas):
+        raw = json.dumps(
+            {
+                "event_id": f"evt_pyr_r10_{idx}",
+                "event_type": "invoice.paid",
+                "version": 1,
+                "occurred_at": NOW_TS,
+                "data": data,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        for sec in (live_secret, test_secret):
+            sig = build_webhook_signature_header(sec, NOW_TS, raw)
+            st, hdrs, out = _call_wsgi(
+                app,
+                "/api/webhooks/paymos",
+                body=raw,
+                headers={"X-Webhook-Signature": sig},
+            )
+            assert st == 403
+            assert hdrs["content-type"] == "application/problem+json; charset=utf-8"
+            assert hdrs["x-content-type-options"] == "nosniff"
+            assert hdrs["cache-control"] == "no-store"
+            assert sec not in out.decode("utf-8")
+            prob = json.loads(out.decode("utf-8"))
+            assert prob["code"] == "environment_mismatch"
+            assert prob["status"] == 403
+
+    # Dual-v1 matching BOTH whsec_live_* and whsec_test_* fails closed 403
+    dual_raw = json.dumps(
+        {
+            "event_id": "evt_pyr_dual_ambig",
+            "event_type": "invoice.paid",
+            "version": 1,
+            "occurred_at": NOW_TS,
+            "data": {"invoice_id": "inv_dual", "is_test": False},
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    dual_sig = build_webhook_signature_header(live_secret, NOW_TS, dual_raw, secondary_secret=test_secret)
+    res_dual, matched_dual = verify_webhook_signature_with_matched_secrets(
+        dual_raw,
+        dual_sig,
+        live_secret,
+        previous_webhook_secret=test_secret,
+        now_seconds=NOW_TS,
+    )
+    assert res_dual.valid is True
+    assert set(matched_dual) == {live_secret, test_secret}
+    st_dual, _, out_dual = _call_wsgi(
+        app,
+        "/api/webhooks/paymos",
+        body=dual_raw,
+        headers={"X-Webhook-Signature": dual_sig},
+    )
+    assert st_dual == 403
+    assert json.loads(out_dual.decode("utf-8"))["code"] == "environment_mismatch"
+    assert lease_calls == 0
+

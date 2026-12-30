@@ -760,3 +760,119 @@ def test_replay_store_ownership_tokens_rollback_on_exception_and_5xx() -> None:
         expected_status=503,
         expected_code="replay_store_unavailable",
     )
+
+
+def test_explicit_prefix_environment_parity_before_replay_store() -> None:
+    """R10-A5-07: Pyramid tween enforces matched whsec_live_/whsec_test_ vs strict boolean data.is_test before replay."""
+    live_primary = "whsec_live_pyr_primary_1"
+    live_previous = "whsec_live_pyr_previous_0"
+    test_secret = "whsec_test_pyr_sandbox_1"
+    generic_secret = "whsec_generic_pyr_legacy_1"
+
+    live_store = InMemoryPaymosReplayStore()
+    view_hits: list[str] = []
+
+    def tracking_view(request: Request) -> Response:
+        ev = request.paymos_event
+        view_hits.append(ev.event_id)
+        return Response(json_body={"ok": True, "event_id": ev.event_id, "is_duplicate": ev.is_duplicate})
+
+    app_live = _build_pyramid_app(
+        settings={
+            "paymos.webhook_secret": live_primary,
+            "paymos.webhook_previous_secret": live_previous,
+            "paymos.webhook_replay_store": live_store,
+        },
+        view_fn=tracking_view,
+    )
+
+    # 1. whsec_live_* rejects sandbox is_test=True (primary & rotated previous) with 403 BEFORE replay acquisition
+    sb_raw = _make_event_body(event_id="evt_pyr_env_1", data={"invoice_id": "inv_1", "is_test": True})
+    for sec in (live_primary, live_previous):
+        sig = build_webhook_signature_header(sec, NOW, sb_raw)
+        st, hdrs, body = _call_wsgi(
+            app_live,
+            _make_environ("/api/webhooks/paymos", body=sb_raw, headers={"X-Webhook-Signature": sig}),
+        )
+        _assert_problem(st, hdrs, body, expected_status=403, expected_code="environment_mismatch")
+        assert sec not in body.decode("utf-8")
+    assert live_store.has_seen("evt_pyr_env_1") is False
+    assert view_hits == []
+
+    # 2. Same event_id with matching is_test=False succeeds via rotated previous secret as non-duplicate
+    live_raw = _make_event_body(event_id="evt_pyr_env_1", data={"invoice_id": "inv_1", "is_test": False})
+    sig_live_prev = build_webhook_signature_header(live_previous, NOW, live_raw)
+    st_ok, _, body_ok = _call_wsgi(
+        app_live,
+        _make_environ("/api/webhooks/paymos", body=live_raw, headers={"X-Webhook-Signature": sig_live_prev}),
+    )
+    assert st_ok == 200
+    assert json.loads(body_ok.decode("utf-8")) == {"ok": True, "event_id": "evt_pyr_env_1", "is_duplicate": False}
+    assert live_store.has_seen("evt_pyr_env_1") is True
+
+    # 3. whsec_test_* rejects is_test=False and accepts is_test=True
+    test_store = InMemoryPaymosReplayStore()
+    app_test = _build_pyramid_app(
+        settings={
+            "paymos.webhook_secret": test_secret,
+            "paymos.webhook_previous_secret": "",
+            "paymos.webhook_replay_store": test_store,
+        },
+        view_fn=tracking_view,
+    )
+    prod_raw = _make_event_body(event_id="evt_pyr_test_1", data={"invoice_id": "inv_2", "is_test": False})
+    st_t403, h_t403, b_t403 = _call_wsgi(
+        app_test,
+        _make_environ(
+            "/api/webhooks/paymos",
+            body=prod_raw,
+            headers={"X-Webhook-Signature": build_webhook_signature_header(test_secret, NOW, prod_raw)},
+        ),
+    )
+    _assert_problem(st_t403, h_t403, b_t403, expected_status=403, expected_code="environment_mismatch")
+    assert test_store.has_seen("evt_pyr_test_1") is False
+
+    test_ok_raw = _make_event_body(event_id="evt_pyr_test_1", data={"invoice_id": "inv_2", "is_test": True})
+    st_tok, _, _ = _call_wsgi(
+        app_test,
+        _make_environ(
+            "/api/webhooks/paymos",
+            body=test_ok_raw,
+            headers={"X-Webhook-Signature": build_webhook_signature_header(test_secret, NOW, test_ok_raw)},
+        ),
+    )
+    assert st_tok == 200
+    assert test_store.has_seen("evt_pyr_test_1") is True
+
+    # 4. Mixed rotation (generic primary + whsec_live_ previous): generic stays backwards compatible
+    mixed_store = InMemoryPaymosReplayStore()
+    app_mixed = _build_pyramid_app(
+        settings={
+            "paymos.webhook_secret": generic_secret,
+            "paymos.webhook_previous_secret": live_previous,
+            "paymos.webhook_replay_store": mixed_store,
+        },
+        view_fn=tracking_view,
+    )
+    no_flag_raw = _make_event_body(event_id="evt_pyr_mixed_1", data={"invoice_id": "inv_3"})
+    st_m403, h_m403, b_m403 = _call_wsgi(
+        app_mixed,
+        _make_environ(
+            "/api/webhooks/paymos",
+            body=no_flag_raw,
+            headers={"X-Webhook-Signature": build_webhook_signature_header(live_previous, NOW, no_flag_raw)},
+        ),
+    )
+    _assert_problem(st_m403, h_m403, b_m403, expected_status=403, expected_code="environment_mismatch")
+    assert mixed_store.has_seen("evt_pyr_mixed_1") is False
+
+    st_mok, _, _ = _call_wsgi(
+        app_mixed,
+        _make_environ(
+            "/api/webhooks/paymos",
+            body=no_flag_raw,
+            headers={"X-Webhook-Signature": build_webhook_signature_header(generic_secret, NOW, no_flag_raw)},
+        ),
+    )
+    assert st_mok == 200
+    assert mixed_store.has_seen("evt_pyr_mixed_1") is True

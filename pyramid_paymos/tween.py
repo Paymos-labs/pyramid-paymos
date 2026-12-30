@@ -94,7 +94,8 @@ from .webhook import (
     parse_webhook_signature_header,
     validate_content_encoding_values,
     validate_transfer_encoding_values,
-    verify_webhook_signature_detailed,
+    validate_webhook_secret_environment_parity,
+    verify_webhook_signature_with_matched_secrets,
     webhook_error_to_response,
 )
 
@@ -1476,7 +1477,7 @@ def paymos_webhook_tween_factory(
         else:
             resolved_secret = cfg.webhook_secret
 
-        result = verify_webhook_signature_detailed(
+        result, matched_secrets = verify_webhook_signature_with_matched_secrets(
             raw_bytes,
             sig_header,
             resolved_secret,
@@ -1490,13 +1491,16 @@ def paymos_webhook_tween_factory(
                 return webhook_error_to_response(WebhookPayloadTooLargeError())
             return webhook_error_to_response(WebhookVerificationError())
 
-        # 7. Strictly decode UTF-8 / RFC 8259 JSON and validate canonical webhook event envelope.
+        # 7. Strictly decode UTF-8 / RFC 8259 JSON, validate canonical webhook event envelope,
+        #    and enforce explicit whsec_live_/whsec_test_ matched secret vs strict boolean
+        #    data.is_test parity strictly BEFORE replay lease acquisition and handler dispatch.
         try:
             event = decode_and_validate_payload(
                 raw_bytes,
                 require_known_event_type=cfg.require_known_event_type,
                 signature_timestamp=result.timestamp,
             )
+            validate_webhook_secret_environment_parity(event.data, matched_secrets)
         except WebhookError as exc:
             return webhook_error_to_response(exc)
 
