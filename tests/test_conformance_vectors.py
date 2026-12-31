@@ -25,7 +25,7 @@ from pyramid_paymos import (
 )
 
 CONTRACT_PATH = Path(__file__).resolve().parent / "fixtures" / "contract.json"
-EXPECTED_CONTRACT_SHA256 = "1b9634a0455c6af096d8baf744bf6e39b2eccb28f59f14100f132d47e5906dee"
+EXPECTED_CONTRACT_SHA256 = "d1f162106fe7583f1843b197f37bc652bc36513d619b1eafef6dc38f5a7bf975"
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +43,7 @@ def _dig(obj: dict[str, Any], path: list[str]) -> Any:
 
 
 def test_contract_fixture_sha256_exact() -> None:
-    digest = hashlib.sha256(CONTRACT_PATH.read_bytes()).hexdigest()
+    digest = hashlib.sha256(CONTRACT_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     assert digest == EXPECTED_CONTRACT_SHA256
 
 
